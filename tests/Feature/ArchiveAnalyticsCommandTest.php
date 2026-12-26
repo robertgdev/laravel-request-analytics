@@ -82,10 +82,24 @@ class ArchiveAnalyticsCommandTest extends TestCase
     public function it_rejects_a_negative_days_option(): void
     {
         $this->artisan('request-analytics:archive', ['--days' => -1])
-            ->expectsOutputToContain('must be zero or greater')
+            ->expectsOutputToContain('must be a positive number of days')
             ->assertFailed();
 
         $this->assertSame(0, AnalyticsDailyRollup::count());
+    }
+
+    #[Test]
+    public function it_rejects_a_zero_days_option(): void
+    {
+        // Zero would archive and prune today's own rows.
+        $this->makeRow(['path' => '/today', 'session_id' => 's1', 'visited_at' => now()]);
+
+        $this->artisan('request-analytics:archive', ['--days' => 0])
+            ->expectsOutputToContain('must be a positive number of days')
+            ->assertFailed();
+
+        $this->assertSame(0, AnalyticsDailyRollup::count());
+        $this->assertSame(1, RequestAnalytics::count());
     }
 
     #[Test]

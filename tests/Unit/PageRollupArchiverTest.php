@@ -191,6 +191,31 @@ class PageRollupArchiverTest extends TestCase
         $this->assertSame(2, (int) $top->first()->views);
     }
 
+    #[Test]
+    public function unique_visitors_is_accurate_per_day_but_is_not_summed_by_top_pages(): void
+    {
+        $day = now()->subDays(120)->startOfDay();
+
+        // The same session visits /p on two different days.
+        $this->makeRow(['path' => '/p', 'session_id' => 'SAME', 'visited_at' => $day]);
+        $this->makeRow(['path' => '/p', 'session_id' => 'SAME', 'visited_at' => $day->copy()->addDay()]);
+        $this->makeRow(['path' => '/p', 'session_id' => 'OTHER', 'visited_at' => $day->copy()->addDay()]);
+
+        $this->archiver->archive(90, true);
+
+        // Per day the unique count is correct.
+        $rows = AnalyticsPageDailyRollup::orderBy('date')->get();
+        $this->assertSame(1, $rows[0]->unique_visitors); // day 1: only SAME
+        $this->assertSame(2, $rows[1]->unique_visitors); // day 2: SAME + OTHER
+
+        // The range total is deliberately NOT exposed as a summed unique, because
+        // SAME appears on both days and the true distinct count for the range is 2,
+        // not 3. The scope returns views only.
+        $top = AnalyticsPageDailyRollup::query()->topPages()->sole();
+        $this->assertSame(3, (int) $top->views);
+        $this->assertArrayNotHasKey('unique_visitors', $top->getAttributes());
+    }
+
     private function makeRow(array $overrides = []): RequestAnalytics
     {
         return RequestAnalytics::create(array_merge([

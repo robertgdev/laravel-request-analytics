@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace MeShaon\RequestAnalytics\Tests\Unit;
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use MeShaon\RequestAnalytics\Models\AnalyticsDailyRollup;
 use MeShaon\RequestAnalytics\Models\AnalyticsPageDailyRollup as PageRollup;
 use MeShaon\RequestAnalytics\Models\RequestAnalytics;
+use MeShaon\RequestAnalytics\Services\AnalyticsService;
 use MeShaon\RequestAnalytics\Services\RollupArchiver;
 use MeShaon\RequestAnalytics\Tests\TestCase;
 use PHPUnit\Framework\Attributes\Test;
@@ -243,6 +245,51 @@ class RollupArchiverTest extends TestCase
     }
 
     #[Test]
+    public function it_prunes_exactly_the_rows_it_archived(): void
+    {
+        // Invariant: no raw row is deleted without being counted into a rollup.
+        $this->makeRow(['path' => '/a', 'session_id' => 's1', 'visited_at' => now()->subDays(120)]);
+        $this->makeRow(['path' => '/a', 'session_id' => 's2', 'visited_at' => now()->subDays(120)]);
+        $this->makeRow(['path' => '/b', 'session_id' => 's3', 'visited_at' => now()->subDays(100)]);
+        // A recent row must be left alone and not counted.
+        $this->makeRow(['path' => '/recent', 'session_id' => 's4', 'visited_at' => now()->subDays(5)]);
+
+        $result = $this->archiver->archive(90, true);
+
+        $this->assertSame($result['rows_archived'], $result['rows_pruned']);
+        $this->assertSame(3, $result['rows_pruned']);
+        $this->assertSame(1, RequestAnalytics::count());
+        $this->assertSame('/recent', RequestAnalytics::first()->path);
+    }
+
+    #[Test]
+    public function it_leaves_no_partial_state_when_the_transaction_fails(): void
+    {
+        $this->makeRow(['path' => '/a', 'session_id' => 's1', 'visited_at' => now()->subDays(120)]);
+
+        // Force the rollup write to blow up after the aggregate has been read.
+        $archiver = new class(app(AnalyticsService::class)) extends RollupArchiver
+        {
+            protected function upsertBucket(object $bucket): void
+            {
+                throw new \RuntimeException('boom');
+            }
+        };
+
+        try {
+            $archiver->archive(90, true);
+            $this->fail('Expected the archive to throw.');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('boom', $e->getMessage());
+        }
+
+        // The transaction rolled back: no rollups and no pruning.
+        $this->assertSame(0, AnalyticsDailyRollup::count());
+        $this->assertSame(0, PageRollup::count());
+        $this->assertSame(1, RequestAnalytics::count());
+    }
+
+    #[Test]
     public function it_writes_the_per_page_rollup_in_the_same_pass(): void
     {
         // Same path, two days, different dimensions: the dimension rollup keeps
@@ -262,6 +309,24 @@ class RollupArchiverTest extends TestCase
         $this->assertSame(2, PageRollup::count());
         $this->assertSame(2, (int) PageRollup::whereDate('date', $day->format('Y-m-d'))->sole()->path_views);
         $this->assertSame(1, (int) PageRollup::whereDate('date', $day->copy()->addDay()->format('Y-m-d'))->sole()->path_views);
+    }
+
+    #[Test]
+    public function it_builds_the_driver_specific_date_expression(): void
+    {
+        // The suite only runs on SQLite, so the pgsql branch would otherwise
+        // never execute. Assert the expression per driver directly.
+        $archiver = app(RollupArchiver::class);
+        $method = new \ReflectionMethod($archiver, 'dateExpression');
+        $method->setAccessible(true);
+
+        $connection = \Mockery::mock();
+        $connection->shouldReceive('getDriverName')->andReturn('pgsql', 'mysql', 'sqlite');
+        DB::shouldReceive('connection')->andReturn($connection);
+
+        $this->assertSame('visited_at::date', $method->invoke($archiver, 'visited_at'));
+        $this->assertSame('DATE(visited_at)', $method->invoke($archiver, 'visited_at'));
+        $this->assertSame('DATE(visited_at)', $method->invoke($archiver, 'visited_at'));
     }
 
     private function makeRow(array $overrides = []): RequestAnalytics

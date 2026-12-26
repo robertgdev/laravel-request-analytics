@@ -253,8 +253,9 @@ prunes the raw rows. Two rollups are written in the same pass:
   countries widgets.
 - **Page rollup** (`archive.page_table`, default `analytics_page_daily_rollups`) —
   one row per day × (`request_category`, `path`), keeping the page's **view count**
-  (`path_views`) and **unique visitor count**. This is the compact per-page-per-day
-  table the top-pages widget reads, without scanning every dimension combination.
+  (`path_views`) and **unique visitor count** for that day. This is the compact
+  per-page-per-day table the top-pages widget reads, without scanning every
+  dimension combination.
 
 Query the page rollup for a period older than the raw window like this:
 
@@ -265,7 +266,7 @@ $topPages = AnalyticsPageDailyRollup::query()
     ->forDateRange('2026-01-01', '2026-03-31')
     ->forCategory('web')                 // optional
     ->topPages(10)                       // sums per path, orders by views desc
-    ->get();                             // ->path, ->views, ->unique_visitors
+    ->get();                             // ->path, ->views
 ```
 
 Notes:
@@ -278,6 +279,9 @@ Notes:
   than double-counted, so a crash between the rollup and the prune simply gets picked
   up on the next run.
 - `forDateRange()` accepts `'Y-m-d'` strings or `Carbon` instances, inclusive.
+- `unique_visitors` on a rollup row is the distinct session count **for that day**.
+  A visitor who returns on another day appears in another row, so do not sum the
+  column to get a range-wide unique total.
 - Use `--dry-run` to roll up without deleting, and `--days=N` to override the cutoff:
 
 ```bash

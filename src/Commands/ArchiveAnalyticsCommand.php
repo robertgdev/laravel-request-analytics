@@ -28,8 +28,10 @@ class ArchiveAnalyticsCommand extends Command
         $days = $this->option('days');
         $days = $days === null ? null : (int) $days;
 
-        if ($days !== null && $days < 0) {
-            $this->error('The --days option must be zero or greater.');
+        // A cutoff of zero would archive and prune today's own rows, so only a
+        // positive day count is accepted.
+        if ($days !== null && $days < 1) {
+            $this->error('The --days option must be a positive number of days.');
 
             return self::FAILURE;
         }

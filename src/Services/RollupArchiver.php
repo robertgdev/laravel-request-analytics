@@ -28,9 +28,9 @@ use MeShaon\RequestAnalytics\Models\AnalyticsPageDailyRollup;
  *   3. Delete the raw rows that were just aggregated.
  *
  * Step 2 is idempotent: re-running it for a day that is already rolled up
- * overwrites that day's buckets instead of double-counting. Step 3 is scoped to
- * the exact rows that were aggregated in this run, so a crash between the two
- * leaves the raw rows in place to be picked up next time — never a gap.
+ * overwrites that day's buckets instead of double-counting. The rollup writes
+ * and the prune share one transaction, so the raw rows and the rollups never
+ * drift apart — either both happen or neither does.
  */
 class RollupArchiver
 {
@@ -63,9 +63,14 @@ class RollupArchiver
         $pageAggregate = $this->buildPageAggregateQuery($connection, $sourceTable, $cutoff);
 
         $rowsArchived = 0;
+        $rowsPruned = 0;
         $archivedDays = [];
 
-        DB::connection($connection)->transaction(function () use ($dimensionAggregate, $pageAggregate, &$rowsArchived, &$archivedDays): void {
+        // Roll up and prune in one transaction. The prune must not run outside
+        // this unit: a row inserted with an old visited_at between the aggregate
+        // read and the delete would otherwise be deleted without ever being
+        // rolled up.
+        DB::connection($connection)->transaction(function () use ($dimensionAggregate, $pageAggregate, $rawQuery, $prune, &$rowsArchived, &$rowsPruned, &$archivedDays): void {
             foreach ($dimensionAggregate->cursor() as $bucket) {
                 $this->upsertBucket($bucket);
                 $rowsArchived += (int) $bucket->views;
@@ -75,13 +80,11 @@ class RollupArchiver
             foreach ($pageAggregate->cursor() as $page) {
                 $this->upsertPageBucket($page);
             }
+
+            if ($prune) {
+                $rowsPruned = $rawQuery()->delete();
+            }
         });
-
-        $rowsPruned = 0;
-
-        if ($prune) {
-            $rowsPruned = $rawQuery()->delete();
-        }
 
         return [
             'days' => count($archivedDays),

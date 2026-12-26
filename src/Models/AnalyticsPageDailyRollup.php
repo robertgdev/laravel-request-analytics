@@ -56,14 +56,19 @@ class AnalyticsPageDailyRollup extends Model
 
     /**
      * Sum the per-day rows up to one row per path, ordered by views desc — the
-     * shape the dashboard's top-pages widget consumes (path + views).
+     * shape the dashboard's top-pages widget consumes (`path` + `views`), and
+     * the same shape as AnalyticsService::getTopPages().
+     *
+     * Note: this deliberately does not expose a unique-visitor total. Uniqueness
+     * is only meaningful per day (the value stored on each row); a visitor who
+     * returns on a second day appears in two rows, so summing the per-day
+     * counts would overstate the range total.
      */
     public function scopeTopPages(Builder $query, int $limit = 10): Builder
     {
         return $query
             ->select('path')
             ->selectRaw('SUM(path_views) as views')
-            ->selectRaw('SUM(unique_visitors) as unique_visitors')
             ->groupBy('path')
             ->orderByDesc('views')
             ->limit($limit);
