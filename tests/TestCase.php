@@ -52,6 +52,15 @@ class TestCase extends Orchestra
             'prefix' => '',
         ]);
 
+        // Test-safe session and cache drivers. The framework defaults (cookie
+        // session, database cache) reach for a bound request and a `cache`
+        // table that this in-memory database does not have, so any test that
+        // touched a session or called Cache::flush() failed depending on the
+        // order the suite happened to run in. The array drivers keep both
+        // in-process and order-independent.
+        config()->set('session.driver', 'array');
+        config()->set('cache.default', 'array');
+
         // Configure package for testing
         config()->set('request-analytics.enabled', true);
         config()->set('request-analytics.database.table', 'request_analytics');
