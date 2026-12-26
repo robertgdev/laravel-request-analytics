@@ -186,13 +186,13 @@ class RollupArchiver
     {
         $attributes = [
             'date' => Carbon::parse($bucket->date)->startOfDay(),
-            'request_category' => $this->dimension($bucket->request_category),
-            'path' => $this->dimension($bucket->path),
-            'country' => $this->dimension($bucket->country),
-            'device' => $this->dimension($bucket->device),
-            'browser' => $this->dimension($bucket->browser),
-            'operating_system' => $this->dimension($bucket->operating_system),
-            'referrer_domain' => $this->dimension($bucket->referrer_domain),
+            'request_category' => $this->dimension($bucket->request_category, 32),
+            'path' => $this->dimension($bucket->path, 191),
+            'country' => $this->dimension($bucket->country, 64),
+            'device' => $this->dimension($bucket->device, 32),
+            'browser' => $this->dimension($bucket->browser, 32),
+            'operating_system' => $this->dimension($bucket->operating_system, 32),
+            'referrer_domain' => $this->dimension($bucket->referrer_domain, 100),
         ];
 
         $values = [
@@ -212,8 +212,8 @@ class RollupArchiver
     {
         $attributes = [
             'date' => Carbon::parse($page->date)->startOfDay(),
-            'request_category' => $this->dimension($page->request_category),
-            'path' => $this->dimension($page->path),
+            'request_category' => $this->dimension($page->request_category, 32),
+            'path' => $this->dimension($page->path, 191),
         ];
 
         $values = [
@@ -231,10 +231,15 @@ class RollupArchiver
      * treats NULLs as distinct — so a missing value is stored as the empty
      * string instead. The dashboard already treats NULL and '' as "unknown" /
      * "(direct)" interchangeably.
+     *
+     * The value is truncated to the column width: the source columns are TEXT
+     * (an unbounded path is legal there) while the rollup columns are sized to
+     * keep the UNIQUE key under InnoDB's index limit, so a long path must be cut
+     * here or MySQL rejects the insert under strict mode.
      */
-    protected function dimension(mixed $value): string
+    protected function dimension(mixed $value, int $maxLength = 191): string
     {
-        return (string) ($value ?? '');
+        return mb_substr((string) ($value ?? ''), 0, $maxLength);
     }
 
     /**

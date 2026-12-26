@@ -474,6 +474,27 @@ class RollupArchiverTest extends TestCase
         $this->assertSame(2, (int) AnalyticsDailyRollup::sum('views'));
     }
 
+    #[Test]
+    public function it_truncates_over_long_dimensions_to_the_column_width(): void
+    {
+        // The source columns are TEXT; the rollup columns are sized to keep the
+        // UNIQUE key inside InnoDB's index limit. A long path must be cut, not
+        // rejected by MySQL strict mode.
+        $longPath = '/'.str_repeat('a', 400);
+
+        $this->makeRow([
+            'path' => $longPath,
+            'session_id' => 's1',
+            'visited_at' => now()->subDays(120),
+        ]);
+
+        $this->archiver->archive(90, true);
+
+        $row = AnalyticsDailyRollup::sole();
+        $this->assertSame(191, mb_strlen($row->path));
+        $this->assertSame(191, mb_strlen(PageRollup::sole()->path));
+    }
+
     private function makeRow(array $overrides = []): RequestAnalytics
     {
         return RequestAnalytics::create(array_merge([
