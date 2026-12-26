@@ -76,6 +76,7 @@ return [
     'archive' => [
         'enabled' => env('REQUEST_ANALYTICS_ARCHIVE_ENABLED', true),
         'table' => env('REQUEST_ANALYTICS_ARCHIVE_TABLE', 'analytics_daily_rollups'),
+        'page_table' => env('REQUEST_ANALYTICS_ARCHIVE_PAGE_TABLE', 'analytics_page_daily_rollups'),
         'after_days' => env('REQUEST_ANALYTICS_ARCHIVE_AFTER_DAYS', env('REQUEST_ANALYTICS_PRUNING_DAYS', 90)),
     ],
 

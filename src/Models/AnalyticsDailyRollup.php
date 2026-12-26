@@ -4,6 +4,7 @@ namespace MeShaon\RequestAnalytics\Models;
 
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Carbon;
 
 /**
  * A daily bucket of already-pruned request rows.
@@ -42,7 +43,10 @@ class AnalyticsDailyRollup extends Model
 
     public function scopeForDateRange(Builder $query, $start, $end): Builder
     {
-        return $query->whereBetween('date', [$start, $end]);
+        return $query->whereBetween('date', [
+            Carbon::parse($start)->startOfDay(),
+            Carbon::parse($end)->endOfDay(),
+        ]);
     }
 
     public function scopeForCategory(Builder $query, ?string $category): Builder

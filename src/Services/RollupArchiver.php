@@ -7,17 +7,24 @@ namespace MeShaon\RequestAnalytics\Services;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use MeShaon\RequestAnalytics\Models\AnalyticsDailyRollup;
+use MeShaon\RequestAnalytics\Models\AnalyticsPageDailyRollup;
 
 /**
  * Aggregates raw `request_analytics` rows into daily buckets before they are
  * pruned, so the dashboard keeps long-term history without keeping every raw
  * row.
  *
+ * Two rollups are written in one pass:
+ *   - the full dimension rollup ({@see AnalyticsDailyRollup}), one row per
+ *     date × every dimension, for top-referrers / devices / browsers / etc;
+ *   - the per-page rollup ({@see AnalyticsPageDailyRollup}), one row per
+ *     date × request_category × path, for the top-pages widget.
+ *
  * The flow, per invocation:
  *   1. Work out the cutoff — raw rows visited on or before this moment are
  *      "old enough" to leave raw storage.
  *   2. Group those rows by (date × dimensions) and upsert the counts into the
- *      rollup table.
+ *      rollup table, and again by (date × category × path) into the page table.
  *   3. Delete the raw rows that were just aggregated.
  *
  * Step 2 is idempotent: re-running it for a day that is already rolled up
@@ -52,16 +59,21 @@ class RollupArchiver
             return ['days' => 0, 'rows_archived' => 0, 'rows_pruned' => 0];
         }
 
-        $aggregate = $this->buildAggregateQuery($connection, $sourceTable, $cutoff);
+        $dimensionAggregate = $this->buildAggregateQuery($connection, $sourceTable, $cutoff);
+        $pageAggregate = $this->buildPageAggregateQuery($connection, $sourceTable, $cutoff);
 
         $rowsArchived = 0;
         $archivedDays = [];
 
-        DB::connection($connection)->transaction(function () use ($aggregate, &$rowsArchived, &$archivedDays): void {
-            foreach ($aggregate->cursor() as $bucket) {
+        DB::connection($connection)->transaction(function () use ($dimensionAggregate, $pageAggregate, &$rowsArchived, &$archivedDays): void {
+            foreach ($dimensionAggregate->cursor() as $bucket) {
                 $this->upsertBucket($bucket);
                 $rowsArchived += (int) $bucket->views;
                 $archivedDays[$this->normaliseDate($bucket->date)] = true;
+            }
+
+            foreach ($pageAggregate->cursor() as $page) {
+                $this->upsertPageBucket($page);
             }
         });
 
@@ -120,8 +132,33 @@ class RollupArchiver
     }
 
     /**
-     * Insert one bucket, overwriting the same bucket if it already exists so a
-     * re-run never double-counts.
+     * One grouped query returning every (day × request_category × path) bucket
+     * for the per-page rollup.
+     */
+    protected function buildPageAggregateQuery(?string $connection, string $sourceTable, Carbon $cutoff)
+    {
+        $dateExpression = $this->dateExpression('visited_at');
+
+        return DB::connection($connection)
+            ->table($sourceTable)
+            ->select([
+                DB::raw("{$dateExpression} as date"),
+                'request_category',
+                DB::raw('path as path'),
+                DB::raw('COUNT(*) as path_views'),
+                DB::raw('COUNT(DISTINCT session_id) as unique_visitors'),
+            ])
+            ->where('visited_at', '<=', $cutoff)
+            ->groupBy([
+                DB::raw($dateExpression),
+                DB::raw('request_category'),
+                DB::raw('path'),
+            ]);
+    }
+
+    /**
+     * Insert one dimension bucket, overwriting the same bucket if it already
+     * exists so a re-run never double-counts.
      */
     protected function upsertBucket(object $bucket): void
     {
@@ -143,6 +180,27 @@ class RollupArchiver
         ];
 
         AnalyticsDailyRollup::query()->updateOrCreate($attributes, $values);
+    }
+
+    /**
+     * Insert one per-page bucket, overwriting the same bucket if it already
+     * exists so a re-run never double-counts.
+     */
+    protected function upsertPageBucket(object $page): void
+    {
+        $attributes = [
+            'date' => Carbon::parse($page->date)->startOfDay(),
+            'request_category' => $page->request_category,
+            'path' => $page->path,
+        ];
+
+        $values = [
+            'path_views' => (int) $page->path_views,
+            'unique_visitors' => (int) $page->unique_visitors,
+            'last_archived_at' => Carbon::now(),
+        ];
+
+        AnalyticsPageDailyRollup::query()->updateOrCreate($attributes, $values);
     }
 
     /**

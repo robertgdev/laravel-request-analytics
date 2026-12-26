@@ -243,11 +243,30 @@ older than the raw retention window, run the archive command on a schedule:
 $schedule->command('request-analytics:archive')->daily();
 ```
 
-It aggregates raw rows older than `archive.after_days` into daily buckets in the
-`archive.table` table (`analytics_daily_rollups` by default) and then prunes the raw
-rows. The rollup keeps, per day and per dimension combination
-(`request_category`, `path`, `country`, `device`, `browser`, `operating_system`,
-`referrer_domain`): the **view count** and the **number of unique session ids**.
+It aggregates raw rows older than `archive.after_days` into daily buckets and then
+prunes the raw rows. Two rollups are written in the same pass:
+
+- **Dimension rollup** (`archive.table`, default `analytics_daily_rollups`) — one row
+  per day × (`request_category`, `path`, `country`, `device`, `browser`,
+  `operating_system`, `referrer_domain`), keeping the **view count** and the
+  **number of unique session ids**. Feeds the top-referrers / devices / browsers /
+  countries widgets.
+- **Page rollup** (`archive.page_table`, default `analytics_page_daily_rollups`) —
+  one row per day × (`request_category`, `path`), keeping the page's **view count**
+  (`path_views`) and **unique visitor count**. This is the compact per-page-per-day
+  table the top-pages widget reads, without scanning every dimension combination.
+
+Query the page rollup for a period older than the raw window like this:
+
+```php
+use MeShaon\RequestAnalytics\Models\AnalyticsPageDailyRollup;
+
+$topPages = AnalyticsPageDailyRollup::query()
+    ->forDateRange('2026-01-01', '2026-03-31')
+    ->forCategory('web')                 // optional
+    ->topPages(10)                       // sums per path, orders by views desc
+    ->get();                             // ->path, ->views, ->unique_visitors
+```
 
 Notes:
 
@@ -258,6 +277,7 @@ Notes:
 - The operation is safe to re-run: a bucket that already exists is overwritten rather
   than double-counted, so a crash between the rollup and the prune simply gets picked
   up on the next run.
+- `forDateRange()` accepts `'Y-m-d'` strings or `Carbon` instances, inclusive.
 - Use `--dry-run` to roll up without deleting, and `--days=N` to override the cutoff:
 
 ```bash
@@ -345,7 +365,8 @@ Filter out unwanted traffic to improve data quality and protect privacy by exclu
 - `pruning.enabled`: Automatic data cleanup (default: `true`)
 - `pruning.days`: Days to retain data (default: 90)
 - `archive.enabled`: Roll raw rows up into daily buckets before pruning (default: `true`)
-- `archive.table`: Rollup table name (default: `analytics_daily_rollups`)
+- `archive.table`: Dimension rollup table name (default: `analytics_daily_rollups`)
+- `archive.page_table`: Per-page rollup table name (default: `analytics_page_daily_rollups`)
 - `archive.after_days`: Age at which a raw row is rolled up and pruned (default: `pruning.days`)
 
 ### Geolocation Services

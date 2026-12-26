@@ -6,6 +6,7 @@ namespace MeShaon\RequestAnalytics\Tests\Unit;
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use MeShaon\RequestAnalytics\Models\AnalyticsDailyRollup;
+use MeShaon\RequestAnalytics\Models\AnalyticsPageDailyRollup as PageRollup;
 use MeShaon\RequestAnalytics\Models\RequestAnalytics;
 use MeShaon\RequestAnalytics\Services\RollupArchiver;
 use MeShaon\RequestAnalytics\Tests\TestCase;
@@ -239,6 +240,28 @@ class RollupArchiverTest extends TestCase
         $rollup = AnalyticsDailyRollup::sole();
         $this->assertSame($rawViews, $rollup->views);
         $this->assertSame($rawUnique, $rollup->unique_visitors);
+    }
+
+    #[Test]
+    public function it_writes_the_per_page_rollup_in_the_same_pass(): void
+    {
+        // Same path, two days, different dimensions: the dimension rollup keeps
+        // the cross-product, the page rollup collapses it per page per day.
+        $day = now()->subDays(120)->startOfDay();
+
+        $this->makeRow(['path' => '/p', 'country' => 'US', 'session_id' => 's1', 'visited_at' => $day]);
+        $this->makeRow(['path' => '/p', 'country' => 'DE', 'session_id' => 's2', 'visited_at' => $day->copy()->addHour()]);
+        $this->makeRow(['path' => '/p', 'country' => 'US', 'session_id' => 's3', 'visited_at' => $day->copy()->addDay()]);
+
+        $this->archiver->archive(90, true);
+
+        // Dimension rollup: three distinct country/session buckets across two days.
+        $this->assertSame(3, AnalyticsDailyRollup::count());
+
+        // Page rollup: one row per (day x path).
+        $this->assertSame(2, PageRollup::count());
+        $this->assertSame(2, (int) PageRollup::whereDate('date', $day->format('Y-m-d'))->sole()->path_views);
+        $this->assertSame(1, (int) PageRollup::whereDate('date', $day->copy()->addDay()->format('Y-m-d'))->sole()->path_views);
     }
 
     private function makeRow(array $overrides = []): RequestAnalytics

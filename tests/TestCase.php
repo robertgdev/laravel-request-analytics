@@ -32,6 +32,7 @@ class TestCase extends Orchestra
         // Ensure the table is created
         $this->createRequestAnalyticsTable();
         $this->createAnalyticsDailyRollupsTable();
+        $this->createAnalyticsPageDailyRollupsTable();
     }
 
     protected function getPackageProviders($app)
@@ -150,6 +151,28 @@ class TestCase extends Orchestra
 
                 $table->index(['date', 'request_category'], 'analytics_daily_rollups_date_category_index');
                 $table->index('path', 'analytics_daily_rollups_path_index');
+            });
+        }
+    }
+
+    protected function createAnalyticsPageDailyRollupsTable(): void
+    {
+        if (! Schema::hasTable('analytics_page_daily_rollups')) {
+            Schema::create('analytics_page_daily_rollups', function (Blueprint $table): void {
+                $table->id();
+                $table->date('date');
+                $table->string('request_category')->nullable();
+                $table->string('path', 191);
+                $table->unsignedBigInteger('path_views')->default(0);
+                $table->unsignedBigInteger('unique_visitors')->default(0);
+                $table->timestamp('last_archived_at')->nullable();
+
+                $table->unique(
+                    ['date', 'request_category', 'path'],
+                    'analytics_page_daily_rollups_unique'
+                );
+
+                $table->index(['date', 'path'], 'analytics_page_daily_rollups_date_path_index');
             });
         }
     }

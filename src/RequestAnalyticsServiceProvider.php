@@ -26,6 +26,7 @@ class RequestAnalyticsServiceProvider extends PackageServiceProvider
                 'add_indexes_to_request_analytics_table',
                 'change_referrer_page_title_path_columns_to_text',
                 'create_analytics_daily_rollups_table',
+                'create_analytics_page_daily_rollups_table',
             ])
             ->hasCommands([
                 ArchiveAnalyticsCommand::class,
