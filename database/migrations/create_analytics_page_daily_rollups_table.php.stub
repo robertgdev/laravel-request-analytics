@@ -18,8 +18,11 @@ return new class extends Migration
                 // The calendar day the raw rows fell on, same as AnalyticsDailyRollup.
                 $table->date('date');
 
-                $table->string('request_category')->nullable();
-                $table->string('path', 191);
+                // NOT NULL with an empty-string default: a NULL would defeat the
+                // UNIQUE index below (SQL treats NULLs as distinct), so a re-run
+                // would insert a duplicate bucket instead of updating it.
+                $table->string('request_category')->default('');
+                $table->string('path', 191)->default('');
 
                 // Per-page measures for that day. path_views is the raw row count
                 // for the page on that day; unique_visitors is the number of

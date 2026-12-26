@@ -282,6 +282,8 @@ Notes:
 - `unique_visitors` on a rollup row is the distinct session count **for that day**.
   A visitor who returns on another day appears in another row, so do not sum the
   column to get a range-wide unique total.
+- Missing dimension values (no country, direct traffic with no referrer, etc.) are
+  stored as `''`, not `NULL`, so the unique bucket index stays effective.
 - Use `--dry-run` to roll up without deleting, and `--days=N` to override the cutoff:
 
 ```bash

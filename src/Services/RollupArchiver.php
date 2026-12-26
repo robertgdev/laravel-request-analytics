@@ -81,13 +81,18 @@ class RollupArchiver
                 ->where('visited_at', '<=', $cutoff)
                 ->max('id');
 
-            foreach ($dimensionAggregate->cursor() as $bucket) {
+            // get() rather than cursor(): the result is already grouped, so it is
+            // bounded by the number of distinct buckets, not raw rows. Streaming
+            // it with cursor() would hold an unbuffered statement open while we
+            // issue writes on the same connection, which breaks on MySQL when
+            // buffered queries are disabled.
+            foreach ($dimensionAggregate->get() as $bucket) {
                 $this->upsertBucket($bucket);
                 $rowsArchived += (int) $bucket->views;
                 $archivedDays[$this->normaliseDate($bucket->date)] = true;
             }
 
-            foreach ($pageAggregate->cursor() as $page) {
+            foreach ($pageAggregate->get() as $page) {
                 $this->upsertPageBucket($page);
             }
 
@@ -181,13 +186,13 @@ class RollupArchiver
     {
         $attributes = [
             'date' => Carbon::parse($bucket->date)->startOfDay(),
-            'request_category' => $bucket->request_category,
-            'path' => $bucket->path,
-            'country' => $bucket->country,
-            'device' => $bucket->device,
-            'browser' => $bucket->browser,
-            'operating_system' => $bucket->operating_system,
-            'referrer_domain' => $bucket->referrer_domain,
+            'request_category' => $this->dimension($bucket->request_category),
+            'path' => $this->dimension($bucket->path),
+            'country' => $this->dimension($bucket->country),
+            'device' => $this->dimension($bucket->device),
+            'browser' => $this->dimension($bucket->browser),
+            'operating_system' => $this->dimension($bucket->operating_system),
+            'referrer_domain' => $this->dimension($bucket->referrer_domain),
         ];
 
         $values = [
@@ -207,8 +212,8 @@ class RollupArchiver
     {
         $attributes = [
             'date' => Carbon::parse($page->date)->startOfDay(),
-            'request_category' => $page->request_category,
-            'path' => $page->path,
+            'request_category' => $this->dimension($page->request_category),
+            'path' => $this->dimension($page->path),
         ];
 
         $values = [
@@ -218,6 +223,18 @@ class RollupArchiver
         ];
 
         AnalyticsPageDailyRollup::query()->updateOrCreate($attributes, $values);
+    }
+
+    /**
+     * Normalise a dimension value for storage. A NULL in any dimension column
+     * would defeat the UNIQUE index that makes a re-run idempotent, because SQL
+     * treats NULLs as distinct — so a missing value is stored as the empty
+     * string instead. The dashboard already treats NULL and '' as "unknown" /
+     * "(direct)" interchangeably.
+     */
+    protected function dimension(mixed $value): string
+    {
+        return (string) ($value ?? '');
     }
 
     /**

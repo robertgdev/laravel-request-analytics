@@ -18,15 +18,17 @@ return new class extends Migration
                 // The calendar day the raw rows fell on (server timezone, same as visited_at).
                 $table->date('date');
 
-                // Dimension key. Nullable so an empty string / null in the source column
-                // stays distinguishable from a real value across drivers.
-                $table->string('request_category')->nullable();
-                $table->string('path', 191)->nullable();
-                $table->string('country', 191)->nullable();
-                $table->string('device', 191)->nullable();
-                $table->string('browser', 191)->nullable();
-                $table->string('operating_system', 191)->nullable();
-                $table->string('referrer_domain', 191)->nullable();
+                // Dimension key. NOT NULL with an empty-string default: a NULL in
+                // any of these would defeat the UNIQUE index below, because SQL
+                // treats NULLs as distinct and a re-run would insert a duplicate
+                // bucket instead of updating it. Missing values are stored as ''.
+                $table->string('request_category')->default('');
+                $table->string('path', 191)->default('');
+                $table->string('country', 191)->default('');
+                $table->string('device', 191)->default('');
+                $table->string('browser', 191)->default('');
+                $table->string('operating_system', 191)->default('');
+                $table->string('referrer_domain', 191)->default('');
 
                 // Measures. views is the raw row count; unique_visitors is the number of
                 // distinct session_id values seen in that bucket for that day.

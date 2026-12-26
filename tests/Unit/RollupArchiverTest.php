@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace MeShaon\RequestAnalytics\Tests\Unit;
 
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use MeShaon\RequestAnalytics\Models\AnalyticsDailyRollup;
@@ -102,7 +103,7 @@ class RollupArchiverTest extends TestCase
     }
 
     #[Test]
-    public function it_extracts_the_referrer_domain_and_treats_direct_traffic_as_null(): void
+    public function it_extracts_the_referrer_domain_and_stores_direct_traffic_as_empty(): void
     {
         $visitedAt = now()->subDays(120);
 
@@ -125,8 +126,10 @@ class RollupArchiverTest extends TestCase
         $this->assertStringContainsString('google.com', (string) $fromGoogle->referrer_domain);
         $this->assertStringNotContainsString('www.', (string) $fromGoogle->referrer_domain);
 
+        // Direct traffic carries no referrer; it is stored as '' (not null) so
+        // the unique bucket index stays effective.
         $direct = AnalyticsDailyRollup::where('path', '/direct')->sole();
-        $this->assertNull($direct->referrer_domain);
+        $this->assertSame('', $direct->referrer_domain);
     }
 
     #[Test]
@@ -160,7 +163,7 @@ class RollupArchiverTest extends TestCase
             'device' => 'Desktop',
             'browser' => 'Chrome',
             'operating_system' => 'Linux',
-            'referrer_domain' => null,
+            'referrer_domain' => '',
             'views' => 999,
             'unique_visitors' => 999,
         ]);
@@ -406,6 +409,69 @@ class RollupArchiverTest extends TestCase
 
         $this->assertSame(2, $result['rows_pruned']);
         $this->assertSame(0, RequestAnalytics::count());
+    }
+
+    #[Test]
+    public function it_stores_missing_dimensions_as_empty_strings_so_the_unique_index_holds(): void
+    {
+        // A NULL dimension would defeat the UNIQUE index (SQL treats NULLs as
+        // distinct) and a re-run would insert a duplicate bucket. The archiver
+        // must persist '' instead so the bucket is genuinely unique.
+        $this->makeRow([
+            'path' => '/p',
+            'session_id' => 's1',
+            'country' => null,
+            'device' => null,
+            'browser' => null,
+            'operating_system' => null,
+            'referrer' => null,
+            'visited_at' => now()->subDays(120),
+        ]);
+
+        $this->archiver->archive(90, true);
+
+        $row = AnalyticsDailyRollup::sole();
+        $this->assertSame('', $row->country);
+        $this->assertSame('', $row->device);
+        $this->assertSame('', $row->getRawOriginal('country'));
+
+        // Forcing a second identical row through the DB must now be rejected by
+        // the unique index, proving the index is actually effective.
+        $this->expectException(UniqueConstraintViolationException::class);
+
+        AnalyticsDailyRollup::create([
+            'date' => now()->subDays(120)->format('Y-m-d'),
+            'request_category' => 'web',
+            'path' => '/p',
+            'country' => '',
+            'device' => '',
+            'browser' => '',
+            'operating_system' => '',
+            'referrer_domain' => '',
+            'views' => 1,
+            'unique_visitors' => 1,
+        ]);
+    }
+
+    #[Test]
+    public function it_keeps_a_bucket_with_a_missing_dimension_unique_across_runs(): void
+    {
+        $attributes = [
+            'path' => '/direct',
+            'session_id' => 's1',
+            'device' => null,
+            'referrer' => null,
+            'visited_at' => now()->subDays(120),
+        ];
+
+        $this->makeRow($attributes);
+        $this->archiver->archive(90, false); // roll up, keep raw
+        $this->makeRow($attributes);
+        $this->archiver->archive(90, true);
+
+        // Missing dimensions must not multiply the rows.
+        $this->assertSame(1, AnalyticsDailyRollup::count());
+        $this->assertSame(2, (int) AnalyticsDailyRollup::sum('views'));
     }
 
     private function makeRow(array $overrides = []): RequestAnalytics
