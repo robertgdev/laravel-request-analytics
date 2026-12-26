@@ -21,14 +21,19 @@ return new class extends Migration
                 // Dimension key. NOT NULL with an empty-string default: a NULL in
                 // any of these would defeat the UNIQUE index below, because SQL
                 // treats NULLs as distinct and a re-run would insert a duplicate
-                // bucket instead of updating it. Missing values are stored as ''.
-                $table->string('request_category')->default('');
+                // bucket instead of updating it. Missing values are stored ''.
+                //
+                // Lengths are the realistic maxima rather than 191: the whole
+                // tuple is a UNIQUE key and utf8mb4 spends 4 bytes per character,
+                // so it must stay under InnoDB's 3072-byte index limit. These sum
+                // to ~1.9 KB.
+                $table->string('request_category', 32)->default('');
                 $table->string('path', 191)->default('');
-                $table->string('country', 191)->default('');
-                $table->string('device', 191)->default('');
-                $table->string('browser', 191)->default('');
-                $table->string('operating_system', 191)->default('');
-                $table->string('referrer_domain', 191)->default('');
+                $table->string('country', 64)->default('');
+                $table->string('device', 32)->default('');
+                $table->string('browser', 32)->default('');
+                $table->string('operating_system', 32)->default('');
+                $table->string('referrer_domain', 100)->default('');
 
                 // Measures. views is the raw row count; unique_visitors is the number of
                 // distinct session_id values seen in that bucket for that day.

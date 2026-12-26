@@ -124,13 +124,13 @@ class TestCase extends Orchestra
             Schema::create('analytics_daily_rollups', function (Blueprint $table): void {
                 $table->id();
                 $table->date('date');
-                $table->string('request_category')->default('');
+                $table->string('request_category', 32)->default('');
                 $table->string('path', 191)->default('');
-                $table->string('country', 191)->default('');
-                $table->string('device', 191)->default('');
-                $table->string('browser', 191)->default('');
-                $table->string('operating_system', 191)->default('');
-                $table->string('referrer_domain', 191)->default('');
+                $table->string('country', 64)->default('');
+                $table->string('device', 32)->default('');
+                $table->string('browser', 32)->default('');
+                $table->string('operating_system', 32)->default('');
+                $table->string('referrer_domain', 100)->default('');
                 $table->unsignedBigInteger('views')->default(0);
                 $table->unsignedBigInteger('unique_visitors')->default(0);
                 $table->timestamp('last_archived_at')->nullable();
