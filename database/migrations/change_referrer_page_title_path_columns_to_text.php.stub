@@ -1,29 +1,76 @@
 <?php
 
 use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
 {
+    /** Indexes whose key covers `path`, and therefore block a MySQL TEXT alter. */
+    private const PATH_INDEXES = [
+        ['path'],
+        ['path', 'visited_at'],
+    ];
+
     public function up()
     {
         $tableName = config('request-analytics.database.table', 'request_analytics');
         $connection = config('request-analytics.database.connection');
         $db = DB::connection($connection);
 
-        match ($db->getDriverName()) {
-            'mysql' => $db->statement(
-                "ALTER TABLE `{$tableName}` MODIFY `path` TEXT NOT NULL, MODIFY `page_title` TEXT NULL, MODIFY `referrer` TEXT NULL"
-            ),
-            'pgsql' => $db->statement(
-                "ALTER TABLE \"{$tableName}\" ALTER COLUMN \"path\" TYPE TEXT, ALTER COLUMN \"page_title\" TYPE TEXT, ALTER COLUMN \"referrer\" TYPE TEXT"
-            ),
-            default => null,
-        };
+        $driver = $db->getDriverName();
+
+        // MySQL cannot turn an indexed column into TEXT without a key length, so
+        // the indexes that cover `path` are dropped before the ALTER and put back
+        // afterwards with a 191-char prefix (raw SQL: the schema builder has no
+        // prefix-length API). Postgres keeps its indexes — it re-types an indexed
+        // column without complaint.
+        if ($driver === 'mysql') {
+            Schema::connection($connection)->table($tableName, function (Blueprint $table) {
+                foreach (self::PATH_INDEXES as $index) {
+                    $table->dropIndex($index);
+                }
+            });
+        }
+
+        $alter = $this->alterStatement($driver, $tableName);
+
+        if ($alter !== '') {
+            $db->statement($alter);
+        }
+
+        if ($driver === 'mysql') {
+            foreach ($this->indexStatements($tableName) as $statement) {
+                $db->statement($statement);
+            }
+        }
     }
 
     public function down()
     {
         // no-op
+    }
+
+    private function alterStatement(string $driver, string $tableName): string
+    {
+        return match ($driver) {
+            'mysql' => "ALTER TABLE `{$tableName}` MODIFY `path` TEXT NOT NULL, MODIFY `page_title` TEXT NULL, MODIFY `referrer` TEXT NULL",
+            'pgsql' => "ALTER TABLE \"{$tableName}\" ALTER COLUMN \"path\" TYPE TEXT, ALTER COLUMN \"page_title\" TYPE TEXT, ALTER COLUMN \"referrer\" TYPE TEXT",
+            default => '',
+        };
+    }
+    /**
+     * The raw statements that recreate the dropped `path` indexes with a prefix
+     * length, named exactly as the schema builder would have named them.
+     *
+     * @return list<string>
+     */
+    private function indexStatements(string $tableName): array
+    {
+        return [
+            "CREATE INDEX `{$tableName}_path_index` ON `{$tableName}` (`path`(191))",
+            "CREATE INDEX `{$tableName}_path_visited_at_index` ON `{$tableName}` (`path`(191), `visited_at`)",
+        ];
     }
 };
