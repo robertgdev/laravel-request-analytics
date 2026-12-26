@@ -1,0 +1,268 @@
+<?php
+
+declare(strict_types=1);
+
+namespace MeShaon\RequestAnalytics\Tests\Unit;
+
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use MeShaon\RequestAnalytics\Models\AnalyticsDailyRollup;
+use MeShaon\RequestAnalytics\Models\RequestAnalytics;
+use MeShaon\RequestAnalytics\Services\RollupArchiver;
+use MeShaon\RequestAnalytics\Tests\TestCase;
+use PHPUnit\Framework\Attributes\Test;
+
+class RollupArchiverTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private RollupArchiver $archiver;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->archiver = app(RollupArchiver::class);
+
+        config()->set('request-analytics.archive.after_days', 90);
+        config()->set('request-analytics.archive.table', 'analytics_daily_rollups');
+    }
+
+    #[Test]
+    public function it_archives_raw_rows_older_than_the_cutoff_and_prunes_them(): void
+    {
+        // Old rows (should be archived) and recent rows (should stay raw).
+        $this->makeRow(['path' => '/old-a', 'visited_at' => now()->subDays(120), 'session_id' => 's1']);
+        $this->makeRow(['path' => '/old-a', 'visited_at' => now()->subDays(120), 'session_id' => 's2']);
+        $this->makeRow(['path' => '/old-b', 'visited_at' => now()->subDays(100), 'session_id' => 's1']);
+        $this->makeRow(['path' => '/recent', 'visited_at' => now()->subDays(10), 'session_id' => 's3']);
+
+        $result = $this->archiver->archive(90, true);
+
+        $this->assertSame(3, $result['rows_archived']);
+        $this->assertSame(3, $result['rows_pruned']);
+
+        // Only the recent raw row survives.
+        $this->assertSame(1, RequestAnalytics::count());
+        $this->assertSame('/recent', RequestAnalytics::first()->path);
+
+        // The rollups hold the archived volume.
+        $this->assertSame(3, (int) AnalyticsDailyRollup::sum('views'));
+    }
+
+    #[Test]
+    public function it_groups_views_per_path_per_day_and_counts_unique_sessions(): void
+    {
+        $day = now()->subDays(120)->startOfDay();
+
+        // Same path, same day, two sessions (one repeated) => 3 views, 2 unique.
+        $this->makeRow(['path' => '/page', 'session_id' => 's1', 'visited_at' => $day->copy()->addHour()]);
+        $this->makeRow(['path' => '/page', 'session_id' => 's2', 'visited_at' => $day->copy()->addHours(2)]);
+        $this->makeRow(['path' => '/page', 'session_id' => 's1', 'visited_at' => $day->copy()->addHours(3)]);
+
+        // Second day, another path.
+        $this->makeRow(['path' => '/other', 'session_id' => 's9', 'visited_at' => $day->copy()->addDay()]);
+
+        $this->archiver->archive(90, true);
+
+        $page = AnalyticsDailyRollup::where('path', '/page')->sole();
+        $this->assertSame(3, $page->views);
+        $this->assertSame(2, $page->unique_visitors);
+        $this->assertSame($day->format('Y-m-d'), $page->date->format('Y-m-d'));
+
+        $other = AnalyticsDailyRollup::where('path', '/other')->sole();
+        $this->assertSame(1, $other->views);
+        $this->assertSame(1, $other->unique_visitors);
+    }
+
+    #[Test]
+    public function it_keeps_different_dimension_combinations_apart(): void
+    {
+        $visitedAt = now()->subDays(120);
+        $base = [
+            'path' => '/page',
+            'session_id' => 's1',
+            'visited_at' => $visitedAt,
+        ];
+
+        $this->makeRow($base + ['country' => 'US', 'device' => 'Desktop', 'browser' => 'Chrome']);
+        $this->makeRow($base + ['country' => 'DE', 'device' => 'Mobile', 'browser' => 'Firefox']);
+        $this->makeRow($base + ['country' => 'US', 'device' => 'Desktop', 'browser' => 'Chrome']);
+
+        $this->archiver->archive(90, true);
+
+        $this->assertSame(2, AnalyticsDailyRollup::count());
+
+        $us = AnalyticsDailyRollup::where('country', 'US')->sole();
+        $this->assertSame(2, $us->views);
+
+        $de = AnalyticsDailyRollup::where('country', 'DE')->sole();
+        $this->assertSame(1, $de->views);
+    }
+
+    #[Test]
+    public function it_extracts_the_referrer_domain_and_treats_direct_traffic_as_null(): void
+    {
+        $visitedAt = now()->subDays(120);
+
+        $this->makeRow([
+            'path' => '/from-google',
+            'session_id' => 's1',
+            'visited_at' => $visitedAt,
+            'referrer' => 'https://www.google.com/search?q=test',
+        ]);
+        $this->makeRow([
+            'path' => '/direct',
+            'session_id' => 's2',
+            'visited_at' => $visitedAt,
+            'referrer' => null,
+        ]);
+
+        $this->archiver->archive(90, true);
+
+        $fromGoogle = AnalyticsDailyRollup::where('path', '/from-google')->sole();
+        $this->assertStringContainsString('google.com', (string) $fromGoogle->referrer_domain);
+        $this->assertStringNotContainsString('www.', (string) $fromGoogle->referrer_domain);
+
+        $direct = AnalyticsDailyRollup::where('path', '/direct')->sole();
+        $this->assertNull($direct->referrer_domain);
+    }
+
+    #[Test]
+    public function it_is_idempotent_and_does_not_double_count_on_re_run(): void
+    {
+        $this->makeRow(['path' => '/page', 'session_id' => 's1', 'visited_at' => now()->subDays(120)]);
+        $this->makeRow(['path' => '/page', 'session_id' => 's2', 'visited_at' => now()->subDays(120)]);
+
+        // First run archives and prunes.
+        $this->archiver->archive(90, true);
+
+        // Second run with no raw rows left must be a no-op.
+        $second = $this->archiver->archive(90, true);
+
+        $this->assertSame(0, $second['rows_archived']);
+        $this->assertSame(0, $second['rows_pruned']);
+        $this->assertSame(2, (int) AnalyticsDailyRollup::sum('views'));
+        $this->assertSame(1, AnalyticsDailyRollup::count());
+    }
+
+    #[Test]
+    public function it_overwrites_an_existing_bucket_instead_of_double_counting(): void
+    {
+        // Pre-seed a rollup for the same day AND the same dimensions, so any
+        // counting error shows as an inflated `views`.
+        AnalyticsDailyRollup::create([
+            'date' => now()->subDays(120)->format('Y-m-d'),
+            'request_category' => 'web',
+            'path' => '/page',
+            'country' => 'US',
+            'device' => 'Desktop',
+            'browser' => 'Chrome',
+            'operating_system' => 'Linux',
+            'referrer_domain' => null,
+            'views' => 999,
+            'unique_visitors' => 999,
+        ]);
+
+        $this->makeRow(['path' => '/page', 'session_id' => 's1', 'visited_at' => now()->subDays(120)]);
+
+        $this->archiver->archive(90, true);
+
+        $this->assertSame(1, AnalyticsDailyRollup::count());
+
+        $rollup = AnalyticsDailyRollup::where('path', '/page')->sole();
+        $this->assertSame(1, $rollup->views);
+        $this->assertSame(1, $rollup->unique_visitors);
+    }
+
+    #[Test]
+    public function it_does_not_prune_when_pruning_is_disabled(): void
+    {
+        $this->makeRow(['path' => '/page', 'session_id' => 's1', 'visited_at' => now()->subDays(120)]);
+
+        $result = $this->archiver->archive(90, false);
+
+        $this->assertSame(1, $result['rows_archived']);
+        $this->assertSame(0, $result['rows_pruned']);
+
+        // Raw row still present, rollup still written.
+        $this->assertSame(1, RequestAnalytics::count());
+        $this->assertSame(1, AnalyticsDailyRollup::count());
+    }
+
+    #[Test]
+    public function it_does_nothing_when_there_are_no_rows_older_than_the_cutoff(): void
+    {
+        $this->makeRow(['path' => '/recent', 'session_id' => 's1', 'visited_at' => now()->subDays(5)]);
+
+        $result = $this->archiver->archive(90, true);
+
+        $this->assertSame(0, $result['rows_archived']);
+        $this->assertSame(0, $result['rows_pruned']);
+        $this->assertSame(0, AnalyticsDailyRollup::count());
+        $this->assertSame(1, RequestAnalytics::count());
+    }
+
+    #[Test]
+    public function it_honours_a_custom_cutoff(): void
+    {
+        $this->makeRow(['path' => '/thirty', 'session_id' => 's1', 'visited_at' => now()->subDays(40)]);
+        $this->makeRow(['path' => '/ten', 'session_id' => 's2', 'visited_at' => now()->subDays(20)]);
+
+        // With a 30-day cutoff only the 40-day-old row is archived.
+        $result = $this->archiver->archive(30, true);
+
+        $this->assertSame(1, $result['rows_archived']);
+        $this->assertSame('/thirty', AnalyticsDailyRollup::sole()->path);
+        $this->assertSame(1, RequestAnalytics::count());
+        $this->assertSame('/ten', RequestAnalytics::first()->path);
+    }
+
+    #[Test]
+    public function it_keeps_raw_and_rolled_up_data_consistent_for_the_same_window(): void
+    {
+        // The essential guarantee: what the rollup reports equals what the raw
+        // table held before pruning, for the archived window.
+        $visitedAt = now()->subDays(120);
+        $sessions = ['a', 'b', 'c', 'a', 'a'];
+        foreach ($sessions as $i => $session) {
+            $this->makeRow([
+                'path' => '/page',
+                'session_id' => $session,
+                'visited_at' => $visitedAt->copy()->addMinutes($i),
+            ]);
+        }
+
+        $rawViews = RequestAnalytics::count();
+        $rawUnique = RequestAnalytics::distinct()->count('session_id');
+
+        $this->archiver->archive(90, true);
+
+        $rollup = AnalyticsDailyRollup::sole();
+        $this->assertSame($rawViews, $rollup->views);
+        $this->assertSame($rawUnique, $rollup->unique_visitors);
+    }
+
+    private function makeRow(array $overrides = []): RequestAnalytics
+    {
+        return RequestAnalytics::create(array_merge([
+            'path' => '/path',
+            'page_title' => 'Title',
+            'ip_address' => '127.0.0.1',
+            'operating_system' => 'Linux',
+            'browser' => 'Chrome',
+            'device' => 'Desktop',
+            'screen' => '1920x1080',
+            'referrer' => null,
+            'country' => 'US',
+            'city' => 'NYC',
+            'language' => 'en-US',
+            'query_params' => '[]',
+            'session_id' => 'session',
+            'visitor_id' => 'visitor',
+            'user_id' => null,
+            'http_method' => 'GET',
+            'request_category' => 'web',
+            'response_time' => 100,
+            'visited_at' => now()->subDays(120),
+        ], $overrides));
+    }
+}

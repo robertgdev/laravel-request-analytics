@@ -1,0 +1,65 @@
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up()
+    {
+        $tableName = config('request-analytics.archive.table', 'analytics_daily_rollups');
+        $connection = config('request-analytics.database.connection');
+
+        if (! Schema::connection($connection)->hasTable($tableName)) {
+            Schema::connection($connection)->create($tableName, function (Blueprint $table) {
+                $table->id();
+
+                // The calendar day the raw rows fell on (server timezone, same as visited_at).
+                $table->date('date');
+
+                // Dimension key. Nullable so an empty string / null in the source column
+                // stays distinguishable from a real value across drivers.
+                $table->string('request_category')->nullable();
+                $table->string('path', 191)->nullable();
+                $table->string('country', 191)->nullable();
+                $table->string('device', 191)->nullable();
+                $table->string('browser', 191)->nullable();
+                $table->string('operating_system', 191)->nullable();
+                $table->string('referrer_domain', 191)->nullable();
+
+                // Measures. views is the raw row count; unique_visitors is the number of
+                // distinct session_id values seen in that bucket for that day.
+                $table->unsignedBigInteger('views')->default(0);
+                $table->unsignedBigInteger('unique_visitors')->default(0);
+
+                $table->timestamp('last_archived_at')->nullable();
+
+                $table->unique(
+                    [
+                        'date',
+                        'request_category',
+                        'path',
+                        'country',
+                        'device',
+                        'browser',
+                        'operating_system',
+                        'referrer_domain',
+                    ],
+                    'analytics_daily_rollups_dimension_unique'
+                );
+
+                $table->index(['date', 'request_category'], 'analytics_daily_rollups_date_category_index');
+                $table->index('path', 'analytics_daily_rollups_path_index');
+            });
+        }
+    }
+
+    public function down()
+    {
+        $tableName = config('request-analytics.archive.table', 'analytics_daily_rollups');
+        $connection = config('request-analytics.database.connection');
+
+        Schema::connection($connection)->dropIfExists($tableName);
+    }
+};

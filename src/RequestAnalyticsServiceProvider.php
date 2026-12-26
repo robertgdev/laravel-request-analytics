@@ -3,6 +3,7 @@
 namespace MeShaon\RequestAnalytics;
 
 use Illuminate\Contracts\Http\Kernel;
+use MeShaon\RequestAnalytics\Commands\ArchiveAnalyticsCommand;
 use MeShaon\RequestAnalytics\Http\Middleware\AnalyticsDashboardMiddleware;
 use MeShaon\RequestAnalytics\Http\Middleware\APIRequestCapture;
 use MeShaon\RequestAnalytics\Http\Middleware\WebRequestCapture;
@@ -24,6 +25,10 @@ class RequestAnalyticsServiceProvider extends PackageServiceProvider
                 'create_request_analytics_table',
                 'add_indexes_to_request_analytics_table',
                 'change_referrer_page_title_path_columns_to_text',
+                'create_analytics_daily_rollups_table',
+            ])
+            ->hasCommands([
+                ArchiveAnalyticsCommand::class,
             ])
             ->hasInstallCommand(function (InstallCommand $command): void {
                 $command

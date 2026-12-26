@@ -62,6 +62,23 @@ return [
         'days' => env('REQUEST_ANALYTICS_PRUNING_DAYS', 90),
     ],
 
+    /*
+     * Rollup archival.
+     *
+     * Raw rows older than `after_days` are aggregated into daily buckets in the
+     * `archive.table` table before they are pruned, so the dashboard keeps
+     * long-term history at a fraction of the raw storage. Run
+     * `php artisan request-analytics:archive` on a schedule (daily is plenty).
+     *
+     * `after_days` should be >= `pruning.days` — you must roll a row up before
+     * it is pruned, otherwise its history is lost.
+     */
+    'archive' => [
+        'enabled' => env('REQUEST_ANALYTICS_ARCHIVE_ENABLED', true),
+        'table' => env('REQUEST_ANALYTICS_ARCHIVE_TABLE', 'analytics_daily_rollups'),
+        'after_days' => env('REQUEST_ANALYTICS_ARCHIVE_AFTER_DAYS', env('REQUEST_ANALYTICS_PRUNING_DAYS', 90)),
+    ],
+
     'geolocation' => [
         'enabled' => env('REQUEST_ANALYTICS_GEO_ENABLED', true),
         'provider' => env('REQUEST_ANALYTICS_GEO_PROVIDER', 'ipapi'), // ipapi, ipgeolocation, maxmind

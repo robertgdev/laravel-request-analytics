@@ -31,6 +31,7 @@ class TestCase extends Orchestra
 
         // Ensure the table is created
         $this->createRequestAnalyticsTable();
+        $this->createAnalyticsDailyRollupsTable();
     }
 
     protected function getPackageProviders($app)
@@ -103,6 +104,43 @@ class TestCase extends Orchestra
                 $table->string('request_category');
                 $table->bigInteger('response_time')->nullable();
                 $table->timestamp('visited_at');
+            });
+        }
+    }
+
+    protected function createAnalyticsDailyRollupsTable(): void
+    {
+        if (! Schema::hasTable('analytics_daily_rollups')) {
+            Schema::create('analytics_daily_rollups', function (Blueprint $table): void {
+                $table->id();
+                $table->date('date');
+                $table->string('request_category')->nullable();
+                $table->string('path', 191)->nullable();
+                $table->string('country', 191)->nullable();
+                $table->string('device', 191)->nullable();
+                $table->string('browser', 191)->nullable();
+                $table->string('operating_system', 191)->nullable();
+                $table->string('referrer_domain', 191)->nullable();
+                $table->unsignedBigInteger('views')->default(0);
+                $table->unsignedBigInteger('unique_visitors')->default(0);
+                $table->timestamp('last_archived_at')->nullable();
+
+                $table->unique(
+                    [
+                        'date',
+                        'request_category',
+                        'path',
+                        'country',
+                        'device',
+                        'browser',
+                        'operating_system',
+                        'referrer_domain',
+                    ],
+                    'analytics_daily_rollups_dimension_unique'
+                );
+
+                $table->index(['date', 'request_category'], 'analytics_daily_rollups_date_category_index');
+                $table->index('path', 'analytics_daily_rollups_path_index');
             });
         }
     }

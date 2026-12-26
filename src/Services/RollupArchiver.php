@@ -1,0 +1,171 @@
+<?php
+
+declare(strict_types=1);
+
+namespace MeShaon\RequestAnalytics\Services;
+
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use MeShaon\RequestAnalytics\Models\AnalyticsDailyRollup;
+
+/**
+ * Aggregates raw `request_analytics` rows into daily buckets before they are
+ * pruned, so the dashboard keeps long-term history without keeping every raw
+ * row.
+ *
+ * The flow, per invocation:
+ *   1. Work out the cutoff — raw rows visited on or before this moment are
+ *      "old enough" to leave raw storage.
+ *   2. Group those rows by (date × dimensions) and upsert the counts into the
+ *      rollup table.
+ *   3. Delete the raw rows that were just aggregated.
+ *
+ * Step 2 is idempotent: re-running it for a day that is already rolled up
+ * overwrites that day's buckets instead of double-counting. Step 3 is scoped to
+ * the exact rows that were aggregated in this run, so a crash between the two
+ * leaves the raw rows in place to be picked up next time — never a gap.
+ */
+class RollupArchiver
+{
+    public function __construct(protected AnalyticsService $analyticsService) {}
+
+    /**
+     * Archive raw rows older than the configured cutoff, then prune them.
+     *
+     * @param  int|null  $olderThanDays  Override for `request-analytics.archive.after_days`.
+     * @param  bool  $prune  When false, only roll up and leave the raw rows in place.
+     * @return array{days: int, rows_archived: int, rows_pruned: int}
+     */
+    public function archive(?int $olderThanDays = null, bool $prune = true): array
+    {
+        $days = $olderThanDays ?? (int) config('request-analytics.archive.after_days', 90);
+        $cutoff = Carbon::now()->subDays($days)->endOfDay();
+
+        $connection = config('request-analytics.database.connection');
+        $sourceTable = config('request-analytics.database.table', 'request_analytics');
+
+        $rawQuery = fn () => DB::connection($connection)
+            ->table($sourceTable)
+            ->where('visited_at', '<=', $cutoff);
+
+        if (! $rawQuery()->exists()) {
+            return ['days' => 0, 'rows_archived' => 0, 'rows_pruned' => 0];
+        }
+
+        $aggregate = $this->buildAggregateQuery($connection, $sourceTable, $cutoff);
+
+        $rowsArchived = 0;
+        $archivedDays = [];
+
+        DB::connection($connection)->transaction(function () use ($aggregate, &$rowsArchived, &$archivedDays): void {
+            foreach ($aggregate->cursor() as $bucket) {
+                $this->upsertBucket($bucket);
+                $rowsArchived += (int) $bucket->views;
+                $archivedDays[$this->normaliseDate($bucket->date)] = true;
+            }
+        });
+
+        $rowsPruned = 0;
+
+        if ($prune) {
+            $rowsPruned = $rawQuery()->delete();
+        }
+
+        return [
+            'days' => count($archivedDays),
+            'rows_archived' => $rowsArchived,
+            'rows_pruned' => $rowsPruned,
+        ];
+    }
+
+    /**
+     * One grouped query returning every (day × dimension) bucket to archive.
+     * The driver-specific date extraction and referrer-domain parsing mirror
+     * AnalyticsService so a rollup means the same thing as the live dashboard.
+     */
+    protected function buildAggregateQuery(?string $connection, string $sourceTable, Carbon $cutoff)
+    {
+        $dateExpression = $this->dateExpression('visited_at');
+        $domainExpression = $this->analyticsService->getDomainExpression('referrer');
+
+        $selects = [
+            DB::raw("{$dateExpression} as date"),
+            'request_category',
+            DB::raw('path as path'),
+            DB::raw('country as country'),
+            DB::raw('device as device'),
+            DB::raw('browser as browser'),
+            DB::raw('operating_system as operating_system'),
+            DB::raw("{$domainExpression} as referrer_domain"),
+            DB::raw('COUNT(*) as views'),
+            DB::raw('COUNT(DISTINCT session_id) as unique_visitors'),
+        ];
+
+        $groupBy = [
+            DB::raw($dateExpression),
+            DB::raw('request_category'),
+            DB::raw('path'),
+            DB::raw('country'),
+            DB::raw('device'),
+            DB::raw('browser'),
+            DB::raw('operating_system'),
+            DB::raw($domainExpression),
+        ];
+
+        return DB::connection($connection)
+            ->table($sourceTable)
+            ->select($selects)
+            ->where('visited_at', '<=', $cutoff)
+            ->groupBy($groupBy);
+    }
+
+    /**
+     * Insert one bucket, overwriting the same bucket if it already exists so a
+     * re-run never double-counts.
+     */
+    protected function upsertBucket(object $bucket): void
+    {
+        $attributes = [
+            'date' => Carbon::parse($bucket->date)->startOfDay(),
+            'request_category' => $bucket->request_category,
+            'path' => $bucket->path,
+            'country' => $bucket->country,
+            'device' => $bucket->device,
+            'browser' => $bucket->browser,
+            'operating_system' => $bucket->operating_system,
+            'referrer_domain' => $bucket->referrer_domain,
+        ];
+
+        $values = [
+            'views' => (int) $bucket->views,
+            'unique_visitors' => (int) $bucket->unique_visitors,
+            'last_archived_at' => Carbon::now(),
+        ];
+
+        AnalyticsDailyRollup::query()->updateOrCreate($attributes, $values);
+    }
+
+    /**
+     * Normalise whatever the driver returned for the date column into Y-m-d.
+     * SQLite returns a string, Postgres a date object, MySQL a string.
+     */
+    protected function normaliseDate(mixed $value): string
+    {
+        if ($value instanceof \DateTimeInterface) {
+            return $value->format('Y-m-d');
+        }
+
+        return Carbon::parse((string) $value)->format('Y-m-d');
+    }
+
+    protected function dateExpression(string $column): string
+    {
+        $connection = config('request-analytics.database.connection');
+        $driver = DB::connection($connection)->getDriverName();
+
+        return match ($driver) {
+            'pgsql' => "{$column}::date",
+            default => "DATE({$column})",
+        };
+    }
+}

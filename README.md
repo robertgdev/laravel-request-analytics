@@ -139,6 +139,12 @@ return [
         'days' => env('REQUEST_ANALYTICS_PRUNING_DAYS', 90),
     ],
 
+    'archive' => [
+        'enabled' => env('REQUEST_ANALYTICS_ARCHIVE_ENABLED', true),
+        'table' => env('REQUEST_ANALYTICS_ARCHIVE_TABLE', 'analytics_daily_rollups'),
+        'after_days' => env('REQUEST_ANALYTICS_ARCHIVE_AFTER_DAYS', env('REQUEST_ANALYTICS_PRUNING_DAYS', 90)),
+    ],
+
     'geolocation' => [
         'enabled' => env('REQUEST_ANALYTICS_GEO_ENABLED', true),
         'provider' => env('REQUEST_ANALYTICS_GEO_PROVIDER', 'ipapi'), // ipapi, ipgeolocation, maxmind
@@ -227,6 +233,38 @@ protected function schedule(Schedule $schedule): void
 }
 ```
 
+### Archival Before Pruning
+
+`model:prune` **deletes** raw rows — once they are gone, so is the history. To keep
+long-term reporting (top pages, referrers, devices, browsers, countries) for periods
+older than the raw retention window, run the archive command on a schedule:
+
+```php
+$schedule->command('request-analytics:archive')->daily();
+```
+
+It aggregates raw rows older than `archive.after_days` into daily buckets in the
+`archive.table` table (`analytics_daily_rollups` by default) and then prunes the raw
+rows. The rollup keeps, per day and per dimension combination
+(`request_category`, `path`, `country`, `device`, `browser`, `operating_system`,
+`referrer_domain`): the **view count** and the **number of unique session ids**.
+
+Notes:
+
+- Run `request-analytics:archive` **instead of** `model:prune` for this table — the
+  command prunes the exact rows it just rolled up, so you don't need both.
+- Keep `archive.after_days >= pruning.days`. A row must be rolled up before it is
+  pruned; pruning first loses its history.
+- The operation is safe to re-run: a bucket that already exists is overwritten rather
+  than double-counted, so a crash between the rollup and the prune simply gets picked
+  up on the next run.
+- Use `--dry-run` to roll up without deleting, and `--days=N` to override the cutoff:
+
+```bash
+php artisan request-analytics:archive --dry-run
+php artisan request-analytics:archive --days=180
+```
+
 ## Key Features
 
 ### Analytics & Reporting
@@ -274,6 +312,9 @@ php artisan list | grep analytics
 
 # Clear old analytics data (if pruning is enabled)
 php artisan model:prune --model="MeShaon\RequestAnalytics\Models\RequestAnalytics"
+
+# Roll old raw rows up into daily buckets and prune them (keeps long-term history)
+php artisan request-analytics:archive
 ```
 
 ## Configuration Options
@@ -303,6 +344,9 @@ Filter out unwanted traffic to improve data quality and protect privacy by exclu
 ### Data Retention
 - `pruning.enabled`: Automatic data cleanup (default: `true`)
 - `pruning.days`: Days to retain data (default: 90)
+- `archive.enabled`: Roll raw rows up into daily buckets before pruning (default: `true`)
+- `archive.table`: Rollup table name (default: `analytics_daily_rollups`)
+- `archive.after_days`: Age at which a raw row is rolled up and pruned (default: `pruning.days`)
 
 ### Geolocation Services
 
