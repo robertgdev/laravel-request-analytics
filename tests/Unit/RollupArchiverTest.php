@@ -329,6 +329,85 @@ class RollupArchiverTest extends TestCase
         $this->assertSame('DATE(visited_at)', $method->invoke($archiver, 'visited_at'));
     }
 
+    #[Test]
+    public function it_does_not_prune_a_row_backfilled_during_the_run(): void
+    {
+        // A row inserted with an old visited_at after the rollup has read its
+        // snapshot must not be pruned — it was never rolled up. Deleting by the
+        // `visited_at <= cutoff` predicate again would remove it and lose it.
+        $this->makeRow(['path' => '/old', 'session_id' => 's1', 'visited_at' => now()->subDays(120)]);
+
+        $archiver = new class(app(AnalyticsService::class)) extends RollupArchiver
+        {
+            public bool $injected = false;
+
+            protected function upsertBucket(object $bucket): void
+            {
+                parent::upsertBucket($bucket);
+
+                if (! $this->injected) {
+                    $this->injected = true;
+
+                    // Simulate a concurrent backfill of an old-dated row while
+                    // the archive is mid-run.
+                    RequestAnalytics::create([
+                        'path' => '/backfill',
+                        'page_title' => 'T',
+                        'ip_address' => '127.0.0.1',
+                        'operating_system' => 'Linux',
+                        'browser' => 'Chrome',
+                        'device' => 'Desktop',
+                        'screen' => '1920x1080',
+                        'referrer' => null,
+                        'country' => 'US',
+                        'city' => 'NYC',
+                        'language' => 'en-US',
+                        'query_params' => '[]',
+                        'session_id' => 's9',
+                        'visitor_id' => 'visitor',
+                        'user_id' => null,
+                        'http_method' => 'GET',
+                        'request_category' => 'web',
+                        'response_time' => 100,
+                        'visited_at' => now()->subDays(130),
+                    ]);
+                }
+            }
+        };
+
+        $result = $archiver->archive(90, true);
+
+        // Only the row that was rolled up is pruned; the backfill survives.
+        $this->assertSame($result['rows_archived'], $result['rows_pruned']);
+        $this->assertSame(1, RequestAnalytics::count());
+        $this->assertSame('/backfill', RequestAnalytics::first()->path);
+        $this->assertFalse(AnalyticsDailyRollup::where('path', '/backfill')->exists());
+
+        // The next run picks the leftover up — no permanent orphan.
+        $second = $this->archiver->archive(90, true);
+        $this->assertSame(1, $second['rows_archived']);
+        $this->assertSame(1, $second['rows_pruned']);
+        $this->assertSame(0, RequestAnalytics::count());
+        $this->assertTrue(AnalyticsDailyRollup::where('path', '/backfill')->exists());
+    }
+
+    #[Test]
+    public function it_prunes_all_snapshot_rows_even_with_gaps_in_the_ids(): void
+    {
+        // Delete a middle row so the remaining ids are non-contiguous; the
+        // `id <= max` bound must still catch every old row.
+        $this->makeRow(['path' => '/a', 'session_id' => 's1', 'visited_at' => now()->subDays(120)]);
+        $middle = $this->makeRow(['path' => '/b', 'session_id' => 's2', 'visited_at' => now()->subDays(120)]);
+        $this->makeRow(['path' => '/c', 'session_id' => 's3', 'visited_at' => now()->subDays(120)]);
+
+        $middle->delete(); // creates a gap in the id sequence
+
+        $result = $this->archiver->archive(90, true);
+
+        $this->assertSame(2, $result['rows_pruned']);
+        $this->assertSame(0, RequestAnalytics::count());
+    }
+
     private function makeRow(array $overrides = []): RequestAnalytics
     {
         return RequestAnalytics::create(array_merge([

@@ -29,8 +29,9 @@ use MeShaon\RequestAnalytics\Models\AnalyticsPageDailyRollup;
  *
  * Step 2 is idempotent: re-running it for a day that is already rolled up
  * overwrites that day's buckets instead of double-counting. The rollup writes
- * and the prune share one transaction, so the raw rows and the rollups never
- * drift apart — either both happen or neither does.
+ * and the prune run in one transaction and the prune is bounded to the snapshot
+ * the rollup read (by max id), so a row is never deleted without first being
+ * rolled up — even if a row with an old date is inserted mid-run.
  */
 class RollupArchiver
 {
@@ -51,11 +52,12 @@ class RollupArchiver
         $connection = config('request-analytics.database.connection');
         $sourceTable = config('request-analytics.database.table', 'request_analytics');
 
-        $rawQuery = fn () => DB::connection($connection)
+        $hasOldRows = DB::connection($connection)
             ->table($sourceTable)
-            ->where('visited_at', '<=', $cutoff);
+            ->where('visited_at', '<=', $cutoff)
+            ->exists();
 
-        if (! $rawQuery()->exists()) {
+        if (! $hasOldRows) {
             return ['days' => 0, 'rows_archived' => 0, 'rows_pruned' => 0];
         }
 
@@ -66,11 +68,19 @@ class RollupArchiver
         $rowsPruned = 0;
         $archivedDays = [];
 
-        // Roll up and prune in one transaction. The prune must not run outside
-        // this unit: a row inserted with an old visited_at between the aggregate
-        // read and the delete would otherwise be deleted without ever being
-        // rolled up.
-        DB::connection($connection)->transaction(function () use ($dimensionAggregate, $pageAggregate, $rawQuery, $prune, &$rowsArchived, &$rowsPruned, &$archivedDays): void {
+        // Roll up and prune in one transaction, and bound the prune to the rows
+        // that existed when the rollup read its snapshot. The upper bound is the
+        // max id seen at snapshot time: a row backfilled with an old visited_at
+        // during the run gets a higher id and is therefore NOT pruned — it is
+        // left for the next run instead of being deleted without ever being
+        // rolled up. Matching the delete to `visited_at <= cutoff` alone would
+        // remove that row and silently lose it.
+        DB::connection($connection)->transaction(function () use ($dimensionAggregate, $pageAggregate, $connection, $sourceTable, $cutoff, $prune, &$rowsArchived, &$rowsPruned, &$archivedDays): void {
+            $snapshotMaxId = (int) DB::connection($connection)
+                ->table($sourceTable)
+                ->where('visited_at', '<=', $cutoff)
+                ->max('id');
+
             foreach ($dimensionAggregate->cursor() as $bucket) {
                 $this->upsertBucket($bucket);
                 $rowsArchived += (int) $bucket->views;
@@ -82,7 +92,11 @@ class RollupArchiver
             }
 
             if ($prune) {
-                $rowsPruned = $rawQuery()->delete();
+                $rowsPruned = DB::connection($connection)
+                    ->table($sourceTable)
+                    ->where('visited_at', '<=', $cutoff)
+                    ->where('id', '<=', $snapshotMaxId)
+                    ->delete();
             }
         });
 
